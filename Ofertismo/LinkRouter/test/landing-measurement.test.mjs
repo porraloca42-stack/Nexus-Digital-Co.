@@ -1,22 +1,37 @@
+import {measurementRouter} from '../fixtures/measurement-router.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {landingHtml} from '../src/landing-v3.mjs';
 import {issueTicket,dispatchMeasurement} from '../src/measurement.mjs';
 const env={META_CAPI_ENABLED:'true',META_CAPI_TOKEN:'mock-token',META_MEASUREMENT_SIGNING_KEY:'mock-independent-signing-key-for-testing'};
-function browser(ticket,initialCookie='',mobile=false){
+function browser(ticket,initialCookie='',mobile=false,pageUrl='https://ofertismo.com.br/?origem=meta&utm_campaign=oft_t03&utm_content=video_01',ssrHref=''){
  let cookie=initialCookie,requests=[],choices=[],joins=[],navigations=[],scripts=[],timers=new Map(),timerId=0,events={},notice,joinResponse;
  function element(){return {hidden:false,href:'',style:{},attrs:{},listeners:{},classList:{active:false,toggle(k,v){this[k]=v}},setAttribute(k,v){this.attrs[k]=v},getAttribute(k){return this.attrs[k]},addEventListener(k,f){(this.listeners[k]??=[]).push(f)},querySelectorAll(){return []},getBoundingClientRect(){return this.rect||{bottom:50,height:0}},before(){},appendChild(){},scrollIntoView(){}}}
  const buttons=[element(),element()];buttons[0].attrs['data-choice']='yes';buttons[1].attrs['data-choice']='no';
- const ctas=Array.from({length:4},element),elements=new Map(),footer=element();
+ const ctas=Array.from({length:4},()=>{const e=element();e.href=ssrHref;return e}),elements=new Map(),footer=element();
  const document={getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id)},querySelectorAll(s){return s==='.join-cta'?ctas:[]},querySelector(){return footer},createElement(tag){const e=element();if(tag==='section'){notice=e;e.rect={height:120,bottom:600};e.querySelectorAll=()=>buttons;}if(tag==='script')scripts.push(e);return e},getElementsByTagName(){return [{parentNode:{insertBefore(){}}}]},addEventListener(){},get cookie(){return cookie},set cookie(v){const pair=v.split(';')[0],key=pair.split('=')[0];cookie=cookie.split(';').map(s=>s.trim()).filter(s=>s&&!s.startsWith(key+'=')).concat(pair).join('; ')}};
- const location=new URL('https://ofertismo.com.br/?origem=meta&utm_campaign=oft_t03&utm_content=video_01');location.assign=x=>navigations.push(x);
+ const location=new URL(pageUrl);location.assign=x=>navigations.push(x);
  const context={document,location,crypto:{randomUUID:()=> '12345678-1234-4abc-8abc-123456789abc'},URL,URLSearchParams,Array,fetch:(path,init)=>{if(path.startsWith('/entrar/')){joins.push({path,init});if(joinResponse)return joinResponse();const data=JSON.parse(init.body);return Promise.resolve({status:200,json:async()=>({ok:true,url:'https://chat.whatsapp.com/fixture',leadEventID:data.ticket?data.ticket.split('.')[0]+'_Lead':null})});}(path==='/api/operational/choice'?choices:requests).push({path,init});return Promise.resolve({})},innerHeight:600,matchMedia:()=>({matches:mobile}),addEventListener(k,f){(events[k]??=[]).push(f)},setTimeout(f){timers.set(++timerId,f);return timerId},clearTimeout(id){timers.delete(id)}};
  context.window=context;vm.createContext(context);
  const script=landingHtml.slice(landingHtml.lastIndexOf('<script>')+8,landingHtml.lastIndexOf('</script>')).replace('__OFT_MEASUREMENT_TICKET__',JSON.stringify(ticket));
  vm.runInContext(script,context);
  return {context,buttons,ctas,requests,choices,joins,navigations,setJoinResponse(fn){joinResponse=fn},scripts,timers,notice,footer,elements,runTimer(){const e=timers.entries().next();if(!e.done){timers.delete(e.value[0]);e.value[1]()}},fire(k){for(const f of events[k]??[])f()},async click(i=0){for(const f of ctas[i].listeners.click??[])await f({button:0,preventDefault(){}})}};
 }
+
+test('T06 video keeps its own labels and a single matching Lead through normal and fallback paths',async()=>{
+ const url='https://ofertismo.com.br/?origem=meta&utm_campaign=oft_t06&utm_content=video_01';
+ const ticket=await issueTicket('/',env);
+ const b=browser(ticket,'oft_measure=yes; _fbp=fb.2.1795620000000.123456',false,url);
+ assert.ok(b.ctas.every(a=>a.href==='/entrar/meta?utm_campaign=oft_t06&utm_content=video_01'));
+ await Promise.all([b.click(),b.click(1)]);
+ assert.equal(b.joins.length,1);
+ const lead=b.context.fbq.queue.filter(x=>x[0]==='track'&&x[1]==='Lead');
+ assert.equal(lead.length,1);assert.equal(lead[0][3].eventID,ticket.split('.')[0]+'_Lead');
+ const f=browser(ticket,'oft_measure=yes',false,url);f.setJoinResponse(()=>Promise.reject(Error('network')));await f.click();
+ const target=new URL(f.navigations[0],url);assert.equal(target.searchParams.get('utm_campaign'),'oft_t06');assert.equal(target.searchParams.get('utm_content'),'video_01');assert.equal(target.searchParams.get('measurement_ticket'),ticket);
+ assert.equal(f.context.fbq.queue.filter(x=>x[0]==='track'&&x[1]==='Lead').length,0);
+});
 test('real landing script and server payload share PageView/Lead IDs without external requests',async()=>{
  const ticket=await issueTicket('/',env),b=browser(ticket);
  assert.equal(b.context.fbq,undefined);assert.equal(b.requests.length,0);
@@ -32,8 +47,8 @@ test('real landing script and server payload share PageView/Lead IDs without ext
  const target=new URL(b.joins[0].path,'https://ofertismo.com.br');
  assert.equal(target.searchParams.get('utm_content'),'video_01');
  assert.equal(JSON.parse(b.joins[0].init.body).ticket,ticket);
- const claims=new Set(),payloads=[];
- const e={...env,ROUTER_STATE:{idFromName:k=>k,get:()=>({fetch:async(_,init)=>{const n=JSON.parse(init.body).name;if(claims.has(n))return new Response(null,{status:409});claims.add(n);return new Response('{}')}})}};
+ const payloads=[];
+ const e={...env,ROUTER_STATE:measurementRouter().binding};
  const headers={origin:'https://ofertismo.com.br',referer:b.context.location.href,cookie:'oft_measure=yes; _fbp=fb.1.1795620000000.123456','user-agent':'Mozilla/5.0','cf-connecting-ip':'192.0.2.1'};
  const fake=async(_,init)=>{payloads.push(JSON.parse(init.body).data[0]);return new Response('{"events_received":1}')};
  assert.equal((await dispatchMeasurement(new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers}),e,ticket,'PageView',fake)).sent,true);
@@ -120,4 +135,14 @@ test('revocation during reservation suppresses browser Lead',async()=>{
  b.setJoinResponse(()=>new Promise(r=>{resolve=r}));const pending=b.click();b.buttons[1].onclick();
  resolve({status:200,json:async()=>({ok:true,url:'https://chat.whatsapp.com/fixture',leadEventID:'test-ticket_Lead'})});await pending;
  assert.equal(b.navigations.length,1);assert.equal(b.context.fbq.queue.filter(x=>x[0]==='track'&&x[1]==='Lead').length,0);
+});
+
+test('SSR approved parameters survive client navigation, PageView and choice',async()=>{
+ const t=await issueTicket('/',env),params='utm_campaign=oft_t07&utm_content=imagem_01&campaign_id=120000000000000001&adset_id=120000000000000002&ad_id=120000000000000003&platform=fb&placement=feed';
+ const href='/entrar/meta?'+params,url='https://ofertismo.com.br/?utm_source=meta&'+params;
+ const b=browser(t,'',false,url,href);
+ assert.ok(b.ctas.every(a=>a.href===href));
+ b.buttons[0].onclick();assert.equal(JSON.parse(b.choices[0].init.body).ad_id,'120000000000000003');
+ await b.click();assert.equal(b.joins[0].path,href);
+ const f=browser(t,'oft_measure=no',false,url,href);f.setJoinResponse(()=>Promise.reject(Error('fixture')));await f.click();assert.equal(new URL(f.navigations[0],url).searchParams.get('ad_id'),'120000000000000003');
 });

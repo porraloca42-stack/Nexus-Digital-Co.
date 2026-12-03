@@ -1,3 +1,4 @@
+import {classifyCapi} from './measurement-state.mjs';
 // Base isolada. Não importar no Worker de produção antes de validar consentimento,
  // evento compartilhado com o Pixel, teste Meta e credencial Secret.
 const PIXEL_ID = '29104010142601422';
@@ -46,9 +47,9 @@ export async function sendCapi(input, env, fetchImpl=fetch) {
         if(Number.isSafeInteger(result.error.error_subcode))diagnostics.graph_error_subcode=result.error.error_subcode;
       }
       last={sent,status:r.status,...(!sent?{reason:'graph_rejected'}:{}),...diagnostics};
-      retryable=!sent&&[500,502,503,504].includes(r.status)&&!r.headers?.get('retry-after');
+      retryable=classifyCapi({status:r.status,ok:r.ok,eventsReceived:result?.events_received,retryAfter:r.headers?.get('retry-after')}).retryable;
     } catch {last={sent:false,reason:'transport_error'};retryable=true;}
-    if(!retryable||attempt===2)return {...last,...(attempt>1?{attempts:attempt}:{})};
+    if(!retryable||attempt===2)return {...last,retryable,...(attempt>1?{attempts:attempt}:{})};
   }
   return last;
 }

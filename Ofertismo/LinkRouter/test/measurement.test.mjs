@@ -1,3 +1,4 @@
+import {measurementRouter} from '../fixtures/measurement-router.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {issueTicket,verifyTicket,dispatchMeasurement,observeMeasurement} from '../src/measurement.mjs';
@@ -6,7 +7,7 @@ const env={META_CAPI_ENABLED:'true',META_CAPI_TOKEN:'fake',META_MEASUREMENT_SIGN
 test('fb.2 é preservado no payload e na telemetria sem alterar o ID de deduplicação',async()=>{
  const t=await issueTicket('/',env),page=await verifyTicket(t,env);
  const fbp='fb.2.1795620000000.726999265572739778',fbc='fb.2.1795620000000.REAL_COOKIE';
- const e={...env,ROUTER_STATE:{idFromName:s=>s,get:()=>({fetch:async()=>new Response('{}')})}};
+ const e={...env,ROUTER_STATE:measurementRouter().binding};
  for(const name of ['PageView','Lead']){
   let event;
   const request=new Request('https://ofertismo.com.br/entrar/meta',{method:'POST',headers:{origin:'https://ofertismo.com.br',referer:'https://ofertismo.com.br/',cookie:`oft_measure=yes; _fbp=${fbp}; _fbc=${fbc}`,'user-agent':'Mozilla/5.0'}});
@@ -47,15 +48,8 @@ test('ticket inválido ou evento repetido não chama Meta',async()=>{
 test('fluxo integrado: IDs pareados, consentimento, claim separado e dados reais do request',async()=>{
  const t=await issueTicket('/',env);
  const page=await verifyTicket(t,env);
- const claims=new Set(),calls=[];
- const e={...env,META_CAPI_TEST_EVENT_CODE:'TEST123',ROUTER_STATE:{
-  idFromName:s=>s,get:key=>({fetch:async(url,init)=>{
-   assert.equal(key,'measurement:'+page.id);
-   const k=key+':'+JSON.parse(init.body).name;
-   if(claims.has(k))return new Response(null,{status:409});
-   claims.add(k);return new Response('{}',{status:200});
-  }})
- }};
+ const calls=[];
+ const e={...env,META_CAPI_TEST_EVENT_CODE:'TEST123',ROUTER_STATE:measurementRouter({expectedId:'measurement:'+page.id}).binding};
  const fake=async(url,init)=>{
   assert.equal(url,'https://graph.facebook.com/v25.0/29104010142601422/events');
   calls.push(JSON.parse(init.body));return new Response('{"events_received":1}',{status:200});
@@ -80,14 +74,15 @@ test('fluxo integrado: IDs pareados, consentimento, claim separado e dados reais
   assert.equal(event.user_data.client_ip_address,'192.0.2.1');
  }
 });
-test('falha no transporte permite uma tentativa curta e bloqueia novo claim',async()=>{
- const t=await issueTicket('/',env);let count=0,claimed=false;
- const e={...env,ROUTER_STATE:{idFromName:s=>s,get:()=>({fetch:async()=>{if(claimed)return new Response(null,{status:409});claimed=true;return new Response('{}',{status:200})}})}};
+test('falha no transporte permite recuperacao limitada em nova requisicao consentida',async()=>{
+ const t=await issueTicket('/',env);let count=0;
+ const e={...env,ROUTER_STATE:measurementRouter().binding};
  const pv=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
  const fake=async()=>{count++;throw Error('simulated network failure')};
  assert.equal((await dispatchMeasurement(pv,e,t,'PageView',fake)).reason,'transport_error');
+ assert.equal((await dispatchMeasurement(pv,e,t,'PageView',fake)).reason,'transport_error');
  assert.equal((await dispatchMeasurement(pv,e,t,'PageView',fake)).reason,'duplicate_or_unavailable');
- assert.equal(count,2);
+ assert.equal(count,4);
 });
 
 test('observability is redacted and omits unconsented requests',async()=>{
@@ -108,7 +103,7 @@ test('production requires independent signing key; no fallback to admin token',a
 
 test('consented PageView recovers real click from header even without referer',async()=>{
  const t=await issueTicket('/',env);const page=await verifyTicket(t,env);let payload;
- const e={...env,ROUTER_STATE:{idFromName:s=>s,get:()=>({fetch:async()=>new Response('{}')})}};
+ const e={...env,ROUTER_STATE:measurementRouter().binding};
  const headers={origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0','x-oft-fbclid':'REAL_CLICK_FIXTURE'};
  const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers});
  const fake=async(_,init)=>{payload=JSON.parse(init.body);return new Response('{"events_received":1}')};
@@ -117,9 +112,60 @@ test('consented PageView recovers real click from header even without referer',a
 
 test('Lead without Referer accepts only verified same-origin document navigation and signed ticket',async()=>{
  const t=await issueTicket('/',env);let calls=0;
- const e={...env,ROUTER_STATE:{idFromName:s=>s,get:()=>({fetch:async()=>new Response('{}')})}};
+ const e={...env,ROUTER_STATE:measurementRouter().binding};
  const headers={'sec-fetch-site':'same-origin','sec-fetch-mode':'navigate','sec-fetch-dest':'document',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'};
  const fake=async()=>{calls++;return new Response('{"events_received":1}')};
  for(const h of [{...headers,'sec-fetch-site':'cross-site'},{...headers,referer:'https://evil.example/'},{...headers,'sec-fetch-mode':'cors'}])assert.equal((await dispatchMeasurement(new Request('https://ofertismo.com.br/entrar/meta',{headers:h}),e,t,'Lead',fake)).sent,false);
  assert.equal((await dispatchMeasurement(new Request('https://ofertismo.com.br/entrar/meta',{headers}),e,t,'Lead',fake)).sent,true);assert.equal(calls,1);
+});
+
+test('accepted recovery retains original timestamp and ID after transport failure',async()=>{
+ const t=await issueTicket('/',env),r=measurementRouter(),e={...env,ROUTER_STATE:r.binding},payloads=[];
+ const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
+ const fake=async(_,i)=>{payloads.push(JSON.parse(i.body).data[0]);if(payloads.length<=2)throw Error('fixture');return new Response('{"events_received":1}')};
+ assert.equal((await dispatchMeasurement(req,e,t,'PageView',fake)).sent,false);assert.equal((await dispatchMeasurement(req,e,t,'PageView',fake)).sent,true);assert.equal((await dispatchMeasurement(req,e,t,'PageView',fake)).reason,'duplicate_or_unavailable');
+ assert.equal(payloads.length,3);assert.ok(payloads.every(p=>p.event_time===payloads[0].event_time&&p.event_id===payloads[0].event_id));
+ assert.deepEqual(Object.keys(r.rows.get('event:PageView')).sort(),['batches','eventTime','retryable','state']);
+});
+test('revoked consent prevents recovery of a failed event',async()=>{
+ const t=await issueTicket('/',env),r=measurementRouter(),e={...env,ROUTER_STATE:r.binding};let calls=0;
+ const req=cookie=>new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie,'user-agent':'Mozilla/5.0'}});
+ const fake=async()=>{calls++;return new Response('{}',{status:503})};
+ await dispatchMeasurement(req('oft_measure=yes'),e,t,'PageView',fake);assert.equal((await dispatchMeasurement(req('oft_measure=no'),e,t,'PageView',fake)).reason,'no_consent_or_origin');assert.equal(calls,2);
+});
+test('terminal responses, rate limit and retry-after do not permit another batch',async()=>{
+ for(const [status,headers,body] of [[400,{},'{}'],[429,{},'{}'],[503,{'retry-after':'60'},'{}'],[200,{},'{"events_received":0}']]){
+  const t=await issueTicket('/',env),r=measurementRouter(),e={...env,ROUTER_STATE:r.binding};let calls=0;
+  const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
+  const fake=async()=>{calls++;return new Response(body,{status,headers})};
+  assert.equal((await dispatchMeasurement(req,e,t,'PageView',fake)).sent,false);assert.equal((await dispatchMeasurement(req,e,t,'PageView',fake)).reason,'duplicate_or_unavailable');assert.equal(calls,1);
+ }
+});
+test('concurrent dispatch allows only one batch',async()=>{
+ const t=await issueTicket('/',env),r=measurementRouter(),e={...env,ROUTER_STATE:r.binding};let calls=0;
+ const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
+ const fake=async()=>{calls++;await new Promise(r=>setTimeout(r,5));return new Response('{"events_received":1}')};
+ const results=await Promise.all([dispatchMeasurement(req,e,t,'PageView',fake),dispatchMeasurement(req,e,t,'PageView',fake)]);
+ assert.equal(results.filter(r=>r.sent).length,1);assert.equal(calls,1);
+});
+test('alarm failure prevents sending and leaves reservation empty',async()=>{
+ const t=await issueTicket('/',env),r=measurementRouter({failAlarm:true}),e={...env,ROUTER_STATE:r.binding};let calls=0;
+ const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
+ assert.equal((await dispatchMeasurement(req,e,t,'PageView',async()=>{calls++;throw Error('forbidden')})).reason,'claim_unavailable');assert.equal(calls,0);assert.equal(r.rows.size,0);
+});
+test('completion outage is reported without pretending delivery failed',async()=>{
+ const t=await issueTicket('/',env),r=measurementRouter({failFinish:true}),e={...env,ROUTER_STATE:r.binding};let calls=0;
+ const req=new Request('https://ofertismo.com.br/api/measurement/pageview',{method:'POST',headers:{origin:'https://ofertismo.com.br',cookie:'oft_measure=yes','user-agent':'Mozilla/5.0'}});
+ const result=await dispatchMeasurement(req,e,t,'PageView',async()=>{calls++;return new Response('{"events_received":1}')});
+ assert.equal(result.sent,true);assert.equal(result.completionConfirmed,false);assert.equal(r.rows.get('event:PageView').state,'pending');assert.equal(calls,1);
+});
+test('stale completion cannot override a newer lease; cleanup preserves other data',async()=>{
+ const r=measurementRouter(),stub=r.binding.get('test-object'),now=Date.now(),nonce=crypto.randomUUID(),nextNonce=crypto.randomUUID(),name='Lead';
+ const call=(path,data)=>stub.fetch('https://router.local/internal/measurement-'+path,{method:'POST',body:JSON.stringify(data)});
+ assert.equal((await call('claim',{name,nonce,eventTime:Math.floor(now/1000)})).status,200);
+ r.rows.get('event:Lead').leaseUntil=now-1;
+ assert.equal((await call('claim',{name,nonce:nextNonce,eventTime:Math.floor(now/1000)})).status,200);
+ assert.equal((await call('finish',{name,nonce,sent:true,retryable:false})).status,409);
+ assert.equal((await call('finish',{name,nonce:nextNonce,sent:true,retryable:false})).status,200);
+ r.rows.set('config',{fixture:true});await r.objects.get('test-object').alarm();assert.equal(r.rows.has('event:Lead'),false);assert.deepEqual(r.rows.get('config'),{fixture:true});
 });

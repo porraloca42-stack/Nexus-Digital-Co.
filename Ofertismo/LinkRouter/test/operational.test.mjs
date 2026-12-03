@@ -6,6 +6,12 @@ test('only known dimensions are persisted, query data not copied',()=>{
  assert.deepEqual(traffic('private@example.com','anything','personal'),{source:'outro',campaign:'',creative:''});
  assert.deepEqual(traffic('meta','__proto__','x'),{source:'meta',campaign:'',creative:''});
 });
+
+test('active T06 video retains attribution through landing and operational counters',()=>{
+ assert.deepEqual(trafficFromUrl('https://ofertismo.com.br/?origem=meta&utm_campaign=oft_t06&utm_content=video_01&fbclid=private'),{source:'meta',campaign:'oft_t06',creative:'video_01'});
+ assert.deepEqual(traffic('meta','oft_t06','imagem_01'),{source:'meta',campaign:'',creative:''});
+ assert.deepEqual(countStage({},'redirect_ok',traffic('meta','oft_t06','video_01'),new Date('2026-12-01T12:00:00Z')),{'2026-12-01':{'meta|oft_t06|video_01|redirect_ok':1}});
+});
 test('bounded daily aggregate and rollover; no visitor ID',()=>{
  const d=new Date('2026-11-26T15:00:00Z');
  const a=countStage({'2026-01-01':{old:3}},'landing_request',{source:'meta',campaign:'oft_t03',creative:'imagem_01',ip:'private'},d);
