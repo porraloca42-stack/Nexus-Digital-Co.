@@ -15,8 +15,12 @@ export function traffic(source,campaign,creative,params={},approved=T07_APPROVED
  const entry=valid&&approved.find(a=>keys.every(k=>a[k]===params[k]));
  if(!entry)return d;
  for(const k of keys)d[k]=params[k];
- if(typeof params.platform==='string'&&typeof params.placement==='string'&&entry.pairs?.some(pair=>pair.platform===params.platform&&pair.placement===params.placement)){
-  d.platform=params.platform;d.placement=params.placement;
+ if(typeof params.platform==='string'&&typeof params.placement==='string'){
+  const rawPlatform=params.platform.toLowerCase();
+  const platform=rawPlatform==='facebook'?'fb':rawPlatform==='instagram'?'ig':rawPlatform;
+  const placement=params.placement.trim().toLowerCase().replace(/[ -]+/g,'_');
+  const pair=entry.pairs?.find(p=>p.platform===platform&&(p.placement===placement||p.aliases?.includes(placement)));
+  if(pair){d.platform=pair.platform;d.placement=pair.placement;}
  }
  return d;
 }

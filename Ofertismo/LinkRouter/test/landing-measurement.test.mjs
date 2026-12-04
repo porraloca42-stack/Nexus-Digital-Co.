@@ -68,6 +68,23 @@ test('PageView waits for real browser cookie, flushes once and preserves consent
  b.runTimer();assert.equal(b.requests.length,1);assert.equal(b.timers.size,0);
  await b.click();b.fire('pagehide');assert.equal(b.requests.length,1);
 });
+test('accepting cookies prepares FBP before Pixel loads and before a fast CTA',async()=>{
+ const previousFbc='fb.2.1795620000000.EXISTING_CLICK';
+ const b=browser('test-ticket','_fbc='+previousFbc);
+ b.context.crypto.getRandomValues=values=>{values.set([123,456]);return values;};
+ assert.equal(b.requests.length,0);
+ assert.ok(!b.context.document.cookie.includes('_fbp='));
+ b.buttons[0].onclick();
+ const fbp=b.context.document.cookie.split('; ').find(part=>part.startsWith('_fbp='));
+ assert.match(fbp,/^_fbp=fb\.2\.\d{13}\.123000000456$/);
+ assert.ok(b.context.document.cookie.includes('_fbc='+previousFbc));
+ await b.click();
+ assert.equal(b.requests.length,1);
+ assert.equal(b.joins.length,1);
+ assert.ok(b.context.document.cookie.includes(fbp));
+ b.buttons[1].onclick();
+ assert.ok(!b.context.document.cookie.includes(fbp));
+});
 test('existing valid FBP sends immediately; absent or malformed cookie uses bounded fallback',()=>{
  for(const index of [0,2,3]){
   const domainCookie=browser('test-ticket',`oft_measure=yes; _fbp=fb.${index}.1795620000000.726999265572739778`);

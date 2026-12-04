@@ -351,6 +351,28 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
   document.querySelectorAll('.join-cta').forEach(function(a){var target=new URL(a.href,location.origin);if(target.searchParams.has('measurement_ticket')){target.searchParams.delete('measurement_ticket');a.href=target.pathname+target.search}});
  }
  function cancelPageview(){if(pageviewTimer!==null){clearTimeout(pageviewTimer);pageviewTimer=null;}}
+ function readFbp(){
+  return document.cookie.split(';').map(function(part){return part.trim()}).find(function(part){
+   return /^_fbp=fb[.][0-9]{1,3}[.][0-9]{10,16}[.][0-9]{1,30}$/.test(part);
+  })||'';
+ }
+ function clearFbp(){
+  var expired='_fbp=; Path=/; Max-Age=0; SameSite=Lax; Secure';
+  document.cookie=expired;
+  document.cookie=expired+'; Domain=ofertismo.com.br';
+ }
+ function prepareFbp(){
+  if(preview||preference()!=='oft_measure=yes')return;
+  try{
+   if(readFbp())return;
+   var random=crypto.getRandomValues(new Uint32Array(2));
+   var number=String(random[0]%1000000000)+String(random[1]%1000000000).padStart(9,'0');
+   // ofertismo.com.br is domain index 2. Use the documented Meta cookie format
+   // and prepare only the browser ID, before the asynchronous Pixel loads.
+   clearFbp();
+   document.cookie='_fbp=fb.2.'+Date.now()+'.'+number+'; Domain=ofertismo.com.br; Path=/; Max-Age=7776000; SameSite=Lax; Secure';
+  }catch{} // Browser restrictions must never interrupt navigation.
+ }
  function sendPageview(){
   cancelPageview();
   if(pageviewSent||!initialized||preference()!=='oft_measure=yes')return;
@@ -363,13 +385,13 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
  function waitForFbp(attempt){
   cancelPageview();
   if(pageviewSent||!initialized||preference()!=='oft_measure=yes')return;
-  var fbp=document.cookie.split(';').map(function(s){return s.trim()}).find(function(s){return s.indexOf('_fbp=')===0})||'';
-  if(/^_fbp=fb[.][0-9]{1,3}[.][0-9]{10,16}[.][0-9]{1,30}$/.test(fbp)||attempt>=12){sendPageview();return;}
+  if(readFbp()||attempt>=12){sendPageview();return;}
   pageviewTimer=setTimeout(function(){pageviewTimer=null;waitForFbp(attempt+1)},100);
  }
  window.addEventListener('pagehide',sendPageview);
  function initialize(){
   if(!ticket||preference()!=='oft_measure=yes')return;
+  prepareFbp();
   if(initialized){if(window.fbq)fbq('consent','grant');waitForFbp(0);return;}
   initialized=true;
   if(preview){window.fbq=function(){(window.__oftPreviewEvents=window.__oftPreviewEvents||[]).push(Array.from(arguments))};}
@@ -389,7 +411,12 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
   document.cookie='oft_measure='+choice+'; Path=/; Max-Age=15552000; SameSite=Lax; Secure';
   preferences.hidden=true;syncCookieLayout();
   fetch('/api/operational/choice',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({choice:choice,source:source,campaign:campaign,creative:creative},detail)),credentials:'omit',keepalive:true}).catch(function(){});
-  if(choice==='yes')initialize();else{cancelPageview();clearMeasurementTickets();if(window.fbq)fbq('consent','revoke');}
+  if(choice==='yes')initialize();else{
+   cancelPageview();
+   clearMeasurementTickets();
+   if(window.fbq)fbq('consent','revoke');
+   if(!preview)try{clearFbp()}catch{}
+  }
  }});
  var footer=document.querySelector('footer');
  footer.before(preferences);preferences.hidden=!!preference();
