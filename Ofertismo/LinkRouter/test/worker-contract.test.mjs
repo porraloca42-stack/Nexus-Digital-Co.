@@ -1,11 +1,8 @@
-import {mkdtemp,cp,writeFile,rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {issueTicket} from '../src/measurement.mjs';
+import {T07_APPROVED_ADS} from '../src/campaigns.mjs';
 // Run actual Worker and Durable Object source with a transactional in-memory storage.
 // No Cloudflare bindings, no live Meta or WhatsApp requests.
 const entry=new URL('../src/index.js',import.meta.url);
@@ -92,24 +89,17 @@ test('T07: no-consent visitor retains origin through SSR and GET, no marketing c
  }finally{globalThis.fetch=original}
 });
 
-test('synthetic approved ad tuple flows through landing, choice, pageview, redirect and separate breakdown',async()=>{
- const tmp=await mkdtemp(join(tmpdir(),'oft-t07-fixture-'));
- const tuple={campaign_id:'120000000000000001',adset_id:'120000000000000002',ad_id:'120000000000000003',pairs:[{platform:'fb',placement:'feed'}]};
- try{
-  await cp(new URL('../src/',import.meta.url),join(tmp,'src'),{recursive:true});await writeFile(join(tmp,'package.json'),'{"type":"module"}');
-  const registry=join(tmp,'src','campaigns.mjs'),old=await readFile(registry,'utf8');
-  assert.ok(old.includes('T07_APPROVED_ADS=Object.freeze([])'));
-  await writeFile(registry,old.replace('T07_APPROVED_ADS=Object.freeze([])','T07_APPROVED_ADS=Object.freeze('+JSON.stringify([tuple])+')'));
-  const entry=pathToFileURL(join(tmp,'src','index.js'));
-  const code=(await readFile(entry,'utf8')).replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject {constructor(ctx,env){this.ctx=ctx;this.env=env}}").replace(/from '(\.\/[^']+)'/g,(_,path)=>"from '"+new URL(path,entry).href+"'");
-  const mod=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
-  const s=setup(mod.default,mod.LinkRouterState);await s.configure(groups);
+test('approved T07 ad flows through landing, choice, PageView, redirect and separate breakdown',async()=>{
+  const tuple=T07_APPROVED_ADS[0];
+  const s=setup();await s.configure(groups);
   Object.assign(s.env,{META_CAPI_ENABLED:'true',META_CAPI_TOKEN:'fixture-token',META_MEASUREMENT_SIGNING_KEY:'fixture-signing-key-for-unit-tests-only'});
-  const params=new URLSearchParams({utm_campaign:'oft_t07',utm_content:'imagem_01',campaign_id:tuple.campaign_id,adset_id:tuple.adset_id,ad_id:tuple.ad_id,platform:'fb',placement:'feed'});
-  const landing=await s.call('/?utm_source=meta&'+params);
+  const params=new URLSearchParams({utm_campaign:'oft_t07',utm_content:'imagem_01',campaign_id:tuple.campaign_id,adset_id:tuple.adset_id,ad_id:tuple.ad_id,platform:'fb',placement:'search'});
+  const landingParams=new URLSearchParams(params);
+  landingParams.set('placement','Facebook_Search_Results');
+  const landing=await s.call('/?utm_source=meta&'+landingParams);
   const html=await landing.text();
   assert.ok(html.includes('href="/entrar/meta?'+params.toString().replaceAll('&','&amp;')+'"'));
-  const d={source:'meta',campaign:'oft_t07',creative:'imagem_01',campaign_id:tuple.campaign_id,adset_id:tuple.adset_id,ad_id:tuple.ad_id,platform:'fb',placement:'feed'};
+  const d={source:'meta',campaign:'oft_t07',creative:'imagem_01',campaign_id:tuple.campaign_id,adset_id:tuple.adset_id,ad_id:tuple.ad_id,platform:'fb',placement:'search'};
   assert.equal((await s.call('/api/operational/choice',{method:'POST',headers:{origin},body:JSON.stringify({choice:'no',...d})})).status,204);
   const ticket=await issueTicket('/',s.env),original=globalThis.fetch;
   globalThis.fetch=async()=>new Response('{"events_received":1}');
@@ -119,12 +109,15 @@ test('synthetic approved ad tuple flows through landing, choice, pageview, redir
    await s.flush();
    assert.equal((await s.call('/entrar/meta?'+params,{method:'POST',headers:{origin,cookie:'oft_measure=no'},body:JSON.stringify({operation:op})})).status,200);
   }finally{globalThis.fetch=original}
-  const stats=await s.stats(),row=Object.values(stats.funnel)[0],base='meta|oft_t07|imagem_01|',detail='detail-v1|'+base+tuple.campaign_id+'|'+tuple.adset_id+'|'+tuple.ad_id+'|fb|feed|';
+  const stats=await s.stats(),row=Object.values(stats.funnel)[0],base='meta|oft_t07|imagem_01|',detail='detail-v1|'+base+tuple.campaign_id+'|'+tuple.adset_id+'|'+tuple.ad_id+'|fb|search|';
   for(const stage of ['landing_request','consent_decline','capi_pageview_accepted','redirect_ok','redirect_no']){assert.equal(row[base+stage],1);assert.equal(row[detail+stage],1)}
   assert.equal(stats.metrics.total,1);assert.equal(stats.metrics.byCampaignCreative['oft_t07|imagem_01'],1);
   const invalid=await s.call('/?utm_source=meta&'+params.toString().replace(tuple.ad_id,'9999'));
   assert.ok(!(await invalid.text()).includes('ad_id=9999'));
- }finally{await rm(tmp,{recursive:true,force:true})}
+  const unknown=await s.call('/?utm_source=meta&'+params.toString().replace('placement=search','placement=free-form'));
+  const unknownHtml=await unknown.text();
+  assert.ok(unknownHtml.includes('ad_id='+tuple.ad_id));
+  assert.ok(!unknownHtml.includes('free-form'));
 });
 
 const t07Path='/entrar/meta?utm_campaign=oft_t07&utm_content=imagem_01';
