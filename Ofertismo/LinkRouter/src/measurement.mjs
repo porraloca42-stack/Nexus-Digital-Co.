@@ -46,20 +46,22 @@ export async function dispatchMeasurement(request,env,ticket,name,fetchImpl=fetc
  try{reservation=await claim.json();}catch{return {sent:false,reason:'claim_unavailable'};}
  if(reservation?.ok!==true||!Number.isSafeInteger(reservation.eventTime)||reservation.eventTime<=0)return {sent:false,reason:'claim_unavailable'};
  let fbc=cookie(request,'_fbc');
- // The browser only supplies this first-party header after an explicit opt-in.
- // It is never logged or retained; use the timestamp of the actual signed landing visit.
  if(!validFbc(fbc))fbc='';
- if(!fbc&&request.method==='POST'&&request.headers.get('origin')===ORIGIN){
-  const click=request.headers.get('x-oft-fbclid')||'';
-  if(/^[A-Za-z0-9_-]{1,512}$/.test(click))fbc='fb.1.'+(page.issuedAt*1000)+'.'+click;
+ let click='';
+ const validClick=value=>/^[A-Za-z0-9_-]{1,512}$/.test(value);
+ if(request.method==='POST'&&request.headers.get('origin')===ORIGIN){
+  const fresh=request.headers.get('x-oft-fbclid')||'';
+  if(validClick(fresh))click=fresh;
  }
- if(!fbc){
+ if(!click){
   try{
    const ref=new URL(request.headers.get('referer')||'');
-   const click=ref.searchParams.get('fbclid')||'';
-   if(ref.origin===ORIGIN&&ref.origin+ref.pathname===page.sourceUrl&&/^[A-Za-z0-9_-]{1,512}$/.test(click))fbc='fb.1.'+(page.issuedAt*1000)+'.'+click;
+   const fresh=ref.searchParams.get('fbclid')||'';
+   if(ref.origin===ORIGIN&&ref.origin+ref.pathname===page.sourceUrl&&validClick(fresh))click=fresh;
   }catch{}
  }
+ // Prefer the current signed landing click; preserve timestamp for the same click.
+ if(click&&(!fbc||fbc.split('.')[3]!==click))fbc='fb.1.'+(page.issuedAt*1000)+'.'+click;
  const fbp=cookie(request,'_fbp');
  const result=await sendCapi({consent:true,name,eventId:page.id+'_'+name,eventTime:reservation.eventTime,sourceUrl:page.sourceUrl,userAgent,clientIp:request.headers.get('cf-connecting-ip')||'',fbp,fbc},env,fetchImpl);
  let completionConfirmed=false;
