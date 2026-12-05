@@ -346,10 +346,10 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
  var preview=typeof ticket==='string'&&ticket.endsWith('.preview')&&location.hostname.endsWith('-ofertismo-link-router.porraloca42.workers.dev');
  if(!preview&&location.origin!=='https://ofertismo.com.br')return;
  var pageId=ticket?ticket.split('.')[0]:'', initialized=false, leadSent=false, pageviewSent=false, pageviewTimer=null;
- function preference(){return document.cookie.split(';').map(function(s){return s.trim()}).find(function(s){return s==='oft_measure=yes'||s==='oft_measure=no'})||''}
- function clearMeasurementTickets(){
-  document.querySelectorAll('.join-cta').forEach(function(a){var target=new URL(a.href,location.origin);if(target.searchParams.has('measurement_ticket')){target.searchParams.delete('measurement_ticket');a.href=target.pathname+target.search}});
+ function preference(){
+  try{return document.cookie.split(';').map(function(s){return s.trim()}).find(function(s){return s==='oft_measure=yes'||s==='oft_measure=no'})||''}catch{return ''}
  }
+ var returningAcceptance=preference()==='oft_measure=yes';
  function cancelPageview(){if(pageviewTimer!==null){clearTimeout(pageviewTimer);pageviewTimer=null;}}
  function readFbp(){
   return document.cookie.split(';').map(function(part){return part.trim()}).find(function(part){
@@ -375,7 +375,7 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
  }
  function sendPageview(){
   cancelPageview();
-  if(pageviewSent||!initialized||preference()!=='oft_measure=yes')return;
+  if(!returningAcceptance||pageviewSent||!initialized||preference()!=='oft_measure=yes')return;
   pageviewSent=true;
   var click=p.get('fbclid')||'',headers={'x-oft-source':source,'x-oft-campaign':campaign,'x-oft-creative':creative};
     Object.keys(detail).forEach(function(k){headers['x-oft-'+k]=detail[k]});
@@ -390,34 +390,24 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
  }
  window.addEventListener('pagehide',sendPageview);
  function initialize(){
-  if(!ticket||preference()!=='oft_measure=yes')return;
+  if(initialized||!ticket||preference()!=='oft_measure=yes')return;
   prepareFbp();
-  if(initialized){if(window.fbq)fbq('consent','grant');waitForFbp(0);return;}
   initialized=true;
   if(preview){window.fbq=function(){(window.__oftPreviewEvents=window.__oftPreviewEvents||[]).push(Array.from(arguments))};}
   !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
   fbq('set','autoConfig',false,'29104010142601422');
   fbq('init','29104010142601422');fbq('consent','grant');
-  fbq('track','PageView',{},{eventID:pageId+'_PageView'});
-  waitForFbp(0);
+  if(returningAcceptance){
+   fbq('track','PageView',{},{eventID:pageId+'_PageView'});
+   waitForFbp(0);
+  }
  }
  var preferences=document.createElement('section');
- preferences.setAttribute('aria-label','Preferências de privacidade');
+ preferences.setAttribute('aria-label','Aviso de cookies');
  preferences.id='cookie-notice';
- preferences.style.cssText='position:fixed;bottom:0;left:0;right:0;z-index:60;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));background:#18181b;color:#fff;font:13px/1.35 system-ui;text-align:left;border-top:1px solid #555;box-shadow:0 -3px 16px #0005;max-height:40vh;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain';
- preferences.innerHTML='<div style="max-width:600px;margin:0 auto"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><strong style="font-size:15px">Aviso de cookies</strong><button type="button" data-choice="no" aria-label="Fechar sem aceitar" title="Fechar sem aceitar" style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;flex:0 0 44px;padding:0;border:0;background:transparent;color:#fff;font:24px system-ui;cursor:pointer">&times;</button></div><p style="margin:0 0 8px">Utilizamos cookies para melhorar sua experi&ecirc;ncia e medir nossos an&uacute;ncios.</p><button type="button" data-choice="yes" style="display:flex;width:100%;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;border:1px solid #777;border-radius:8px;background:#303030;color:#fff;font:600 15px system-ui;cursor:pointer">Aceitar</button><a style="display:flex;align-items:center;justify-content:center;min-height:32px;color:#fff;font-size:13px;text-decoration:underline" href="/privacidade">Pol&iacute;tica de privacidade</a></div>';
- preferences.querySelectorAll('button').forEach(function(b){b.onclick=function(){
-  var choice=b.getAttribute('data-choice');
-  document.cookie='oft_measure='+choice+'; Path=/; Max-Age=15552000; SameSite=Lax; Secure';
-  preferences.hidden=true;syncCookieLayout();
-  fetch('/api/operational/choice',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({choice:choice,source:source,campaign:campaign,creative:creative},detail)),credentials:'omit',keepalive:true}).catch(function(){});
-  if(choice==='yes')initialize();else{
-   cancelPageview();
-   clearMeasurementTickets();
-   if(window.fbq)fbq('consent','revoke');
-   if(!preview)try{clearFbp()}catch{}
-  }
- }});
+ preferences.style.cssText='position:fixed;bottom:0;left:0;right:0;z-index:60;padding:4px 12px calc(4px + env(safe-area-inset-bottom,0px));background:#18181b;color:#fff;font:13px/1.35 system-ui;text-align:left;border-top:1px solid #555;box-shadow:0 -3px 16px #0005;max-height:40vh;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain';
+ preferences.innerHTML='<div style="max-width:600px;margin:0 auto"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><strong style="font-size:15px">Aviso de cookies</strong><button type="button" aria-label="Fechar aviso de cookies" title="Fechar" style="width:44px;height:44px;flex:0 0 44px;padding:0;border:0;background:transparent;color:#fff;font:24px system-ui;cursor:pointer">&times;</button></div><p style="margin:0">Utilizamos cookies para melhorar sua experi&ecirc;ncia e medir nossos an&uacute;ncios.</p><div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;column-gap:12px"><a style="display:inline-flex;align-items:center;min-height:44px;color:#fff;text-decoration:underline" href="/privacidade">Pol&iacute;tica de privacidade</a><button type="button" style="min-height:44px;padding:4px 12px;border:1px solid #777;border-radius:8px;background:#303030;color:#fff;font:600 13px system-ui;cursor:pointer">Confirmar</button></div></div>';
+ preferences.querySelectorAll('button').forEach(function(b){b.onclick=function(){preferences.hidden=true;syncCookieLayout()}});
  var footer=document.querySelector('footer');
  footer.before(preferences);preferences.hidden=!!preference();
  // Aviso fixo, sem modal. Reserva espaço e eleva o CTA flutuante enquanto visível.
@@ -431,12 +421,21 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
  if(typeof window.ResizeObserver==='function')new window.ResizeObserver(syncCookieLayout).observe(preferences);
  if(window.visualViewport)window.visualViewport.addEventListener('resize',syncCookieLayout);
  syncCookieLayout();
- var manage=document.createElement('button');manage.type='button';manage.textContent='Preferências de cookies';manage.style.cssText='background:none;border:0;text-decoration:underline;color:inherit;cursor:pointer;font:inherit';
- manage.onclick=function(){preferences.hidden=false;syncCookieLayout()};document.querySelector('.footer-inner').appendChild(manage);
- initialize();
+ var manage=document.createElement('a');manage.href='/privacidade#preferencias-de-cookies';manage.textContent='Preferências de cookies';document.querySelector('.footer-inner').appendChild(manage);
+ try{initialize()}catch{} // Pixel availability must never affect the group link.
  // A short-lived transaction ID is not used for marketing or across page visits.
  var operation=typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID():null,joinBusy=false;
- function canMeasure(){return Boolean(ticket&&initialized&&preference()==='oft_measure=yes')}
+ function canMeasure(){return Boolean(ticket&&preference()==='oft_measure=yes')}
+ function acceptOnJoin(){
+  if(preference())return;
+  try{document.cookie='oft_measure=yes; Path=/; Max-Age=15552000; SameSite=Lax; Secure'}catch{return}
+  if(preference()!=='oft_measure=yes')return;
+  preferences.hidden=true;syncCookieLayout();
+  try{
+   fetch('/api/operational/choice',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({choice:'yes',source:source,campaign:campaign,creative:creative},detail)),credentials:'omit',keepalive:true}).catch(function(){});
+  }catch{} // Operational logging must never prevent navigation.
+  try{initialize()}catch{} // The server can still send the Lead without the Pixel.
+ }
  function fallbackJoin(target){
   if(operation)target.searchParams.set('operation',operation);
   if(canMeasure())target.searchParams.set('measurement_ticket',ticket);
@@ -453,6 +452,7 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
   if(!e||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button>0||!operation)return;
   e.preventDefault();if(joinBusy)return;joinBusy=true;
   var target=new URL(a.href,location.origin);
+  acceptOnJoin();
   if(canMeasure())sendPageview();
   var body={operation:operation},headers={'content-type':'application/json'};
   if(canMeasure()){body.ticket=ticket;var click=p.get('fbclid')||'';if(/^[A-Za-z0-9_-]{1,512}$/.test(click))headers['x-oft-fbclid']=click;}
@@ -465,7 +465,13 @@ details p{margin:0;padding:0 21px 22px;color:#d5cbd0;line-height:1.6;font-size:1
    var destination=new URL(result.data.url,location.origin);
    var valid=preview?destination.origin===location.origin&&destination.pathname==='/preview-redirect-done':destination.protocol==='https:'&&['chat.whatsapp.com','whatsapp.com','t.me','telegram.me'].includes(destination.hostname)&&!destination.username&&!destination.password;
    if(!valid)throw new Error('redirect_target');
-   if(canMeasure()&&!leadSent&&result.data.leadEventID===pageId+'_Lead'){leadSent=true;if(window.fbq)fbq('track','Lead',{},{eventID:result.data.leadEventID});}
+   if(canMeasure()&&!leadSent&&window.fbq&&result.data.leadEventID===pageId+'_Lead'){
+    leadSent=true;
+    try{
+     fbq('track','Lead',{content_name:'Grupo VIP WhatsApp'},{eventID:result.data.leadEventID});
+     await new Promise(function(resolve){setTimeout(resolve,300)});
+    }catch{} // A blocked Pixel must never prevent the invite from opening.
+   }
    location.assign(destination.href);
   }catch(err){clearTimeout(timer);fallbackJoin(target);}
  })});
