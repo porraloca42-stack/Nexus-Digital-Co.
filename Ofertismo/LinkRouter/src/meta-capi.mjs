@@ -21,8 +21,10 @@ export function buildEvent(input) {
   if (validFbc(input.fbc)) user_data.fbc=input.fbc;
   if (typeof input.clientIp === 'string' && /^[0-9a-fA-F:.]{3,45}$/.test(input.clientIp)) user_data.client_ip_address=input.clientIp;
   // IDs fornecidos apenas por contexto de evento válido. Nunca inventar cookie/fbclid.
-  return {event_name:input.name,event_time:input.eventTime,event_id:input.eventId,
+  const event = {event_name:input.name,event_time:input.eventTime,event_id:input.eventId,
     action_source:'website',event_source_url:url.origin+url.pathname,user_data};
+  if (input.name === 'Lead') event.custom_data = {content_name:'Grupo VIP WhatsApp'};
+  return event;
 }
 export async function sendCapi(input, env, fetchImpl=fetch) {
   if (env.META_CAPI_ENABLED !== 'true' || !env.META_CAPI_TOKEN) return {sent:false,reason:'disabled'};
